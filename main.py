@@ -59,7 +59,7 @@ def _base() -> str:
 
 def llamar_n8n(ruta: str, payload: dict, timeout: float = 30) -> dict:
     prefijo = "webhook-test" if os.getenv("N8N_MODE") == "test" else "webhook"
-    token = os.getenv("N8N_TOKEN")  # valor de tu credencial Header Auth
+    token = os.getenv("2244b530a832a98b3d46050a31dedf7dc93687bc364f3867")  # valor de tu credencial Header Auth
     nombre = os.getenv("N8N_HEADER") or "X-API-Key"  # debe coincidir con el "Name" de la credencial
     headers = {nombre: token} if token else {}
     try:
