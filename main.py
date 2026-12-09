@@ -10,9 +10,13 @@ from uuid import uuid4
 
 import requests
 import streamlit as st
-from dotenv import load_dotenv
 
-load_dotenv()  # lee .env (no pisa variables ya definidas)
+try:  # solo para desarrollo local; en Streamlit Cloud los valores vienen de Secrets
+    from dotenv import load_dotenv
+
+    load_dotenv()  # lee .env (no pisa variables ya definidas)
+except ImportError:
+    pass
 
 
 # =====================================================================
@@ -55,8 +59,9 @@ def _base() -> str:
 
 def llamar_n8n(ruta: str, payload: dict, timeout: float = 30) -> dict:
     prefijo = "webhook-test" if os.getenv("N8N_MODE") == "test" else "webhook"
-    token = os.getenv("N8N_TOKEN")
-    headers = {"X-API-Key": token} if token else {}
+    token = os.getenv("N8N_TOKEN")  # valor de tu credencial Header Auth
+    nombre = os.getenv("N8N_HEADER") or "X-API-Key"  # debe coincidir con el "Name" de la credencial
+    headers = {nombre: token} if token else {}
     try:
         r = requests.post(f"{_base()}/{prefijo}/{ruta}", json=payload, headers=headers, timeout=timeout)
     except requests.exceptions.Timeout:
@@ -64,6 +69,9 @@ def llamar_n8n(ruta: str, payload: dict, timeout: float = 30) -> dict:
     except requests.exceptions.RequestException:
         raise ErrorN8N(f"No se pudo conectar con n8n en {_base()}")
 
+    if r.status_code in (401, 403):
+        raise ErrorN8N("n8n rechazó las credenciales: revisa N8N_TOKEN y que N8N_HEADER coincida "
+                       "con el nombre (Name) de tu credencial Header Auth")
     if r.status_code == 404:
         raise ErrorN8N("n8n respondió 404: ¿el workflow está activo? (o falta 'Listen for test event')")
     if r.status_code >= 400:
