@@ -54,13 +54,13 @@ RE_TELEFONO = re.compile(r"^\+\d{8,15}$")  # Twilio exige E.164 (Perú: +51 + 9 
 
 
 def _base() -> str:
-    return os.getenv("N8N_BASE_URL", "http://localhost:5678").rstrip("/")
+    return os.getenv("N8N_BASE_URL", "http://localhost:5678").strip().rstrip("/")
 
 
 def llamar_n8n(ruta: str, payload: dict, timeout: float = 30) -> dict:
     prefijo = "webhook-test" if os.getenv("N8N_MODE") == "test" else "webhook"
-    token = os.getenv("2244b530a832a98b3d46050a31dedf7dc93687bc364f3867")  # valor de tu credencial Header Auth
-    nombre = os.getenv("N8N_HEADER") or "X-API-Key"  # debe coincidir con el "Name" de la credencial
+    token = (os.getenv("N8N_TOKEN") or "").strip()  # valor de tu credencial Header Auth
+    nombre = (os.getenv("N8N_HEADER") or "").strip() or "X-API-Key"  # debe coincidir con el "Name"
     headers = {nombre: token} if token else {}
     try:
         r = requests.post(f"{_base()}/{prefijo}/{ruta}", json=payload, headers=headers, timeout=timeout)
@@ -180,6 +180,16 @@ def interfaz():
         else:
             st.error("n8n no disponible")
         st.caption(f"n8n: {_base()} · modo {os.getenv('N8N_MODE', 'production')}")
+        if os.getenv("DEBUG_CONFIG") == "1":  # actívalo con DEBUG_CONFIG = "1" en Secrets / .env
+            token = (os.getenv("N8N_TOKEN") or "").strip()
+            with st.expander("Diagnóstico"):
+                st.write({
+                    "cabecera enviada": (os.getenv("N8N_HEADER") or "").strip() or "X-API-Key (por defecto)",
+                    "N8N_TOKEN definido": bool(token),
+                    "largo del token": len(token),
+                    "empieza con": token[:2] if token else "",
+                    "termina con": token[-2:] if token else "",
+                })
 
     st.title("💈 Barbería")
     tab_reserva, tab_checkin, tab_informe = st.tabs(["Reservar", "Check-in", "Informe del día"])
