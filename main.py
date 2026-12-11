@@ -1,7 +1,3 @@
-"""Barbería: funciones que llaman a los workflows de n8n (balberia_homelo) + interfaz Streamlit.
-
-Ejecutar:  streamlit run main.py
-"""
 import os
 import re
 from datetime import date, time
@@ -14,14 +10,14 @@ import streamlit as st
 try:  # solo para desarrollo local; en Streamlit Cloud los valores vienen de Secrets
     from dotenv import load_dotenv
 
-    load_dotenv()  # lee .env (no pisa variables ya definidas)
+    load_dotenv()  # lee .env 
 except ImportError:
     pass
 
 
-# =====================================================================
+# ========================================================
 #  Errores propios
-# =====================================================================
+# ==================================================================
 class ErrorBarberia(Exception):
     """Base: el mensaje siempre es apto para mostrarse al usuario."""
 
@@ -46,9 +42,9 @@ class ErrorN8N(ErrorBarberia):
     pass
 
 
-# =====================================================================
-#  Capa n8n (sin Streamlit: se puede importar y probar sola)
-# =====================================================================
+# ==============
+#  Capa n8n 
+# ================
 RE_HORA = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 RE_TELEFONO = re.compile(r"^\+\d{8,15}$")  # Twilio exige E.164 (Perú: +51 + 9 dígitos)
 
@@ -141,15 +137,27 @@ def checkin(id_cita: str) -> dict:
     }
 
 
-def informe(fecha: Optional[date] = None) -> str:
-    """Informe diario (Chat Trigger + Ollama). Requiere 'Make Chat Publicly Available' y workflow activo."""
+def _texto_informe(fecha: Optional[date]) -> str:
+    return f"Informe del día {fecha.isoformat()}" if fecha else "Informe de hoy"
+
+
+def informe_datos(fecha: Optional[date] = None) -> dict:
+    """Workflow 'balberia_informe' (webhook /informe con Header Auth): devuelve las cifras ya calculadas."""
+    data = llamar_n8n("informe", {"chatInput": _texto_informe(fecha)}, timeout=60)
+    if "registros_del_dia" not in data:
+        raise ErrorN8N("n8n no devolvió las cifras del informe: ¿importaste y publicaste el workflow "
+                       "'balberia_informe'?")
+    return data
+
+
+def informe_ia(fecha: Optional[date] = None) -> str:
+    """Opcional (solo local): redacción con Ollama vía Chat Trigger. Requiere N8N_CHAT_WEBHOOK_ID."""
     chat_id = os.getenv("N8N_CHAT_WEBHOOK_ID")
     if not chat_id:
-        raise InformeNoConfigurado("Define N8N_CHAT_WEBHOOK_ID en tu .env para usar el informe")
-    texto = f"Informe del día {fecha.isoformat()}" if fecha else "Informe de hoy"
+        raise InformeNoConfigurado("Define N8N_CHAT_WEBHOOK_ID (en .env o en Secrets) para usar la IA")
     data = llamar_n8n(
         f"{chat_id}/chat",
-        {"action": "sendMessage", "sessionId": uuid4().hex, "chatInput": texto},
+        {"action": "sendMessage", "sessionId": uuid4().hex, "chatInput": _texto_informe(fecha)},
         timeout=180,  # el modelo local puede tardar
     )
     salida = data.get("output") or data.get("text")
@@ -170,6 +178,50 @@ def _mostrar(e: ErrorBarberia):
         st.error(str(e))
 
 
+def mostrar_informe(d: dict):
+    st.subheader(f"Informe del {d.get('fecha', '')}")
+    total = d.get("registros_del_dia", 0)
+    if not total:
+        st.info("No hay citas registradas para esa fecha.")
+    else:
+        c1, c2, c3 = st.columns(3)
+        c1.metric("Citas del día", total)
+        c2.metric("Check-ins con hora", d.get("checkins_con_hora", 0))
+        c3.metric("Llegadas tarde", d.get("checkins_tarde", 0))
+        if d.get("checkins_tarde"):
+            st.caption(f"Tardanza promedio de quienes llegaron tarde: {d.get('promedio_minutos_tarde', 0)} min")
+
+        if d.get("estados"):
+            st.markdown("**Por estado**")
+            st.table({"Citas": d["estados"]})
+        if d.get("por_barbero"):
+            st.markdown("**Por barbero**")
+            filas = []
+            for barbero, v in d["por_barbero"].items():
+                if isinstance(v, dict):  # el workflow devuelve {"registros": n, "estados": {...}}
+                    estados = ", ".join(f"{k}: {n}" for k, n in (v.get("estados") or {}).items())
+                    filas.append({"Barbero": barbero, "Citas": v.get("registros", 0), "Estados": estados})
+                else:
+                    filas.append({"Barbero": barbero, "Citas": v, "Estados": ""})
+            st.table(filas)
+        if d.get("por_servicio"):
+            st.markdown("**Por servicio**")
+            st.table({"Citas": d["por_servicio"]})
+
+        conflictos = d.get("conflictos_de_horario") or []
+        if conflictos:
+            st.warning(f"Hay {len(conflictos)} conflicto(s) de horario; pueden afectar la confiabilidad de los totales.")
+            for c in conflictos:
+                citas, horas = c.get("citas", ["?", "?"]), c.get("horas", ["?", "?"])
+                st.write(f"- **{c.get('barbero')}**: citas {citas[0]} y {citas[1]} a las "
+                         f"{horas[0]} y {horas[1]} ({c.get('intervalo_minutos')} min de diferencia)")
+        else:
+            st.success("Sin conflictos de horario.")
+
+    if d.get("registros_de_prueba_excluidos"):
+        st.caption(f"{d['registros_de_prueba_excluidos']} registro(s) de prueba excluidos del informe.")
+
+
 def interfaz():
     st.set_page_config(page_title="Barbería", page_icon="💈", layout="centered")
 
@@ -180,16 +232,6 @@ def interfaz():
         else:
             st.error("n8n no disponible")
         st.caption(f"n8n: {_base()} · modo {os.getenv('N8N_MODE', 'production')}")
-        if os.getenv("DEBUG_CONFIG") == "1":  # actívalo con DEBUG_CONFIG = "1" en Secrets / .env
-            token = (os.getenv("N8N_TOKEN") or "").strip()
-            with st.expander("Diagnóstico"):
-                st.write({
-                    "cabecera enviada": (os.getenv("N8N_HEADER") or "").strip() or "X-API-Key (por defecto)",
-                    "N8N_TOKEN definido": bool(token),
-                    "largo del token": len(token),
-                    "empieza con": token[:2] if token else "",
-                    "termina con": token[-2:] if token else "",
-                })
 
     st.title("💈 Barbería")
     tab_reserva, tab_checkin, tab_informe = st.tabs(["Reservar", "Check-in", "Informe del día"])
@@ -233,14 +275,24 @@ def interfaz():
                 _mostrar(e)
 
     with tab_informe:
-        st.caption("Lo genera el modelo local de Ollama a partir de la hoja de citas; puede tardar.")
         fecha_informe = st.date_input("Fecha del informe", value=date.today(), key="fecha_informe")
+        usar_ia = False
+        if os.getenv("N8N_CHAT_WEBHOOK_ID"):  # solo aparece si lo configuraste (uso local con Ollama)
+            usar_ia = st.checkbox("Incluir interpretación con IA (más lento)", key="usar_ia")
         if st.button("Generar informe", key="generar_informe"):
             try:
                 with st.spinner("Generando informe…"):
-                    st.markdown(informe(fecha_informe))
+                    datos = informe_datos(fecha_informe)
+                mostrar_informe(datos)
             except ErrorBarberia as e:
                 _mostrar(e)
+            else:
+                if usar_ia:
+                    try:
+                        with st.spinner("La IA está redactando (puede tardar)…"):
+                            st.markdown(informe_ia(fecha_informe))
+                    except ErrorBarberia as e:
+                        _mostrar(e)
 
 
 if __name__ == "__main__":  # Streamlit ejecuta el script como __main__; pytest lo importa sin dibujar nada
